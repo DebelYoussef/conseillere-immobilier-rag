@@ -1,0 +1,34 @@
+# ── Python ────────────────────────────────────────
+.venv/
+__pycache__/
+*.py[cod]
+*.pyo
+*.egg-info/
+dist/
+build/
+
+# ── Data — PDFs privés, trop lourds pour GitHub ──
+data/
+*.pdf
+*.faiss
+*.pkl
+
+# ── Variables d'environnement ─────────────────────
+.env
+.env.local
+.env.*.local
+
+# ── React / Node ──────────────────────────────────
+frontend/node_modules/
+frontend/build/
+frontend/.env
+frontend/.env.local
+
+# ── OS ────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ── IDE ───────────────────────────────────────────
+.vscode/
+.idea/
