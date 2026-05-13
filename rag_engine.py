@@ -104,10 +104,24 @@ def format_sources(docs):
 
 
 # ── 6. Fonction principale de réponse ────────────────────────────────────────
-def answer_question(question: str, retriever, llm, prompt):
+def answer_question(question: str, retriever, llm, prompt, history: list = []):
     docs    = retriever.invoke(question)
     context = format_context(docs)
     sources = format_sources(docs)
-    final_prompt = prompt.format(context=context, question=question)
+
+    # Formater l'historique en texte lisible
+    history_text = ""
+    if history:
+        for msg in history:
+            role = "Client" if msg["role"] == "user" else "ImmoBot"
+            history_text += f"{role} : {msg['content']}\n"
+    else:
+        history_text = "Aucun historique — première question."
+
+    final_prompt = prompt.format(
+        context=context,
+        question=question,
+        history=history_text,
+    )
     response = llm.invoke(final_prompt).content
     return response.strip(), sources, docs

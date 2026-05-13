@@ -90,11 +90,15 @@ def rebuild_index():
 # ── Schémas Pydantic ──────────────────────────────────────────────────────────
 class ChatRequest(BaseModel):
     question: str
-
+    history: list = []   # ← AJOUTER ça
     class Config:
         json_schema_extra = {
             "example": {
-                "question": "Quelles sont les étapes pour acheter un bien immobilier en France ?"
+                "question": "Et combien ça coûte ?",
+                "history": [
+                    {"role": "user",      "content": "Quelles sont les étapes pour acheter ?"},
+                    {"role": "assistant", "content": "Les étapes sont : 1. Recherche..."}
+                ]
             }
         }
 
@@ -223,6 +227,7 @@ def chat(request: ChatRequest):
             rag["retriever"],
             rag["llm"],
             rag["prompt"],
+            request.history, 
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Erreur lors de la génération : {e}")
