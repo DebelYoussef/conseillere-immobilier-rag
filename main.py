@@ -5,6 +5,8 @@ Swagger UI : http://127.0.0.1:8000/docs
 """
 
 import shutil
+import uuid                          # ← session IDs
+from collections import defaultdict  # ← stockage des historiques par session
 from pathlib import Path
 from typing import List
 
@@ -39,13 +41,14 @@ Bienvenue sur l'API d'ImmoBot, votre conseiller immobilier francophone basé sur
 - **Vente immobilier** : procédures, diagnostics obligatoires
 - **Location** : droits locataires, droits bailleurs, dépôt de garantie
 - **Crédit immobilier** : taux, conditions, simulation
+- **Sessions** : chaque utilisateur a son propre historique de conversation
 
 ### Utilisation :
 1. Chargez vos PDFs via `/upload`
 2. Posez vos questions via `/chat`
 3. Testez tous les endpoints via cette interface Swagger
 """,
-    version="1.0.0",
+    version="2.0.0",
     contact={"name": "ImmoBot Support"},
 )
 
@@ -55,14 +58,15 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-# Auto-charger les PDFs existants au démarrage
+
+# ── Auto-charger les PDFs existants au démarrage ──────────────────────────────
 @app.on_event("startup")
 def startup_load():
     try:
         chunks = rebuild_index()
         print(f"✅ {len(rag['loaded_files'])} PDF(s) chargés automatiquement ({chunks} chunks)")
     except FileNotFoundError:
-        print("⚠️  Aucun PDF dans data/ — en attente d'upload.") 
+        print("⚠️  Aucun PDF dans data/ — en attente d'upload.")
 
 # ── État global du RAG ────────────────────────────────────────────────────────
 rag = {
@@ -72,6 +76,11 @@ rag = {
     "loaded_files": [],
     "total_chunks": 0,
 }
+
+# ── Stockage des historiques par session ──────────────────────────────────────
+# Chaque clé = session_id unique par utilisateur
+# Chaque valeur = liste de messages { role, content }
+session_histories = defaultdict(list)
 
 
 def rebuild_index():
@@ -89,24 +98,23 @@ def rebuild_index():
 
 # ── Schémas Pydantic ──────────────────────────────────────────────────────────
 class ChatRequest(BaseModel):
-    question: str
-    history: list = []   # ← AJOUTER ça
+    question:   str
+    session_id: str = ""  # vide = nouvelle session créée automatiquement
+
     class Config:
         json_schema_extra = {
             "example": {
-                "question": "Et combien ça coûte ?",
-                "history": [
-                    {"role": "user",      "content": "Quelles sont les étapes pour acheter ?"},
-                    {"role": "assistant", "content": "Les étapes sont : 1. Recherche..."}
-                ]
+                "question":   "Quelles sont les étapes pour acheter un appartement ?",
+                "session_id": ""  # laisser vide pour créer une nouvelle session
             }
         }
 
 
 class ChatResponse(BaseModel):
-    answer:   str
-    sources:  List[str]
-    question: str
+    answer:     str
+    sources:    List[str]
+    question:   str
+    session_id: str  # retourné au frontend pour qu'il le stocke
 
 
 class UploadResponse(BaseModel):
@@ -122,15 +130,17 @@ class StatusResponse(BaseModel):
     model:        str
 
 
-# ── Endpoints ─────────────────────────────────────────────────────────────────
+# ── Endpoints Généraux ────────────────────────────────────────────────────────
 
 @app.get("/", tags=["Général"], summary="Vérification de l'état de l'API")
 def root():
     return {
-        "status": "en ligne",
-        "app": "ImmoBot — Conseiller Immobilier IA",
-        "docs": "http://127.0.0.1:8000/docs",
-        "index_ready": rag["retriever"] is not None,
+        "status":       "en ligne",
+        "app":          "ImmoBot — Conseiller Immobilier IA",
+        "version":      "2.0.0",
+        "docs":         "http://127.0.0.1:8000/docs",
+        "index_ready":  rag["retriever"] is not None,
+        "sessions":     len(session_histories),
     }
 
 
@@ -150,6 +160,8 @@ def status():
     }
 
 
+# ── Endpoints Documents ───────────────────────────────────────────────────────
+
 @app.post(
     "/upload",
     response_model=UploadResponse,
@@ -160,14 +172,6 @@ async def upload_pdfs(files: List[UploadFile] = File(...)):
     """
     Charger un ou plusieurs fichiers PDF immobiliers.
     L'index FAISS est reconstruit automatiquement après chaque upload.
-
-    **Fichiers recommandés :**
-    - guide_achat.pdf
-    - guide_vente.pdf
-    - guide_location.pdf
-    - guide_credit.pdf
-    - frais_notaire.pdf
-    - loi_alur.pdf
     """
     saved = []
     for file in files:
@@ -193,49 +197,17 @@ async def upload_pdfs(files: List[UploadFile] = File(...)):
     }
 
 
-@app.post(
-    "/chat",
-    response_model=ChatResponse,
-    tags=["Chat"],
-    summary="Poser une question immobilière",
+@app.get(
+    "/documents",
+    tags=["Documents"],
+    summary="Lister les documents indexés",
 )
-def chat(request: ChatRequest):
-    """
-    Poser une question à ImmoBot, votre conseiller immobilier IA.
-
-    ImmoBot répond en français avec un ton professionnel et juridique,
-    en se basant exclusivement sur les documents PDF chargés.
-
-    **Exemples de questions :**
-    - Quelles sont les étapes pour acheter un appartement ?
-    - Quels diagnostics sont obligatoires avant une vente ?
-    - Quels sont les droits du locataire en cas d'expulsion ?
-    - Comment calculer les frais de notaire ?
-    - Quelle est la durée légale d'un bail de location ?
-    """
-    if rag["retriever"] is None:
-        raise HTTPException(
-            status_code=400,
-            detail="Aucun document indexé. Veuillez d'abord charger des PDFs via /upload."
-        )
-    if not request.question.strip():
-        raise HTTPException(status_code=400, detail="La question ne peut pas être vide.")
-
-    try:
-        answer, sources, _ = answer_question(
-            request.question,
-            rag["retriever"],
-            rag["llm"],
-            rag["prompt"],
-            request.history, 
-        )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erreur lors de la génération : {e}")
-
+def list_documents():
+    """Retourne la liste de tous les documents PDF actuellement indexés."""
     return {
-        "answer":   answer,
-        "sources":  sources,
-        "question": request.question,
+        "documents":    rag["loaded_files"],
+        "total":        len(rag["loaded_files"]),
+        "total_chunks": rag["total_chunks"],
     }
 
 
@@ -245,10 +217,7 @@ def chat(request: ChatRequest):
     summary="Reconstruire l'index FAISS",
 )
 def update_chunking():
-    """
-    Reconstruit l'index FAISS à partir de tous les PDFs déjà présents dans data/.
-    Utile si vous avez ajouté manuellement des fichiers.
-    """
+    """Reconstruit l'index FAISS à partir de tous les PDFs déjà présents dans data/."""
     try:
         chunks = rebuild_index()
     except FileNotFoundError:
@@ -290,15 +259,122 @@ def delete_document(filename: str):
     return {"message": f"Document '{filename}' supprimé avec succès."}
 
 
-@app.get(
-    "/documents",
-    tags=["Documents"],
-    summary="Lister les documents indexés",
+# ── Endpoint Chat ─────────────────────────────────────────────────────────────
+
+@app.post(
+    "/chat",
+    response_model=ChatResponse,
+    tags=["Chat"],
+    summary="Poser une question immobilière",
 )
-def list_documents():
-    """Retourne la liste de tous les documents PDF actuellement indexés."""
+def chat(request: ChatRequest):
+    """
+    Poser une question à ImmoBot.
+
+    - Si `session_id` est vide → une nouvelle session est créée automatiquement.
+    - L'historique de la session est utilisé pour comprendre le contexte des questions précédentes.
+    - Le `session_id` retourné doit être sauvegardé par le frontend et renvoyé à chaque requête.
+
+    **Exemples de questions :**
+    - Quelles sont les étapes pour acheter un appartement ?
+    - Quels diagnostics sont obligatoires avant une vente ?
+    - Quels sont les droits du locataire en cas d'expulsion ?
+    - Comment calculer les frais de notaire ?
+    """
+    if rag["retriever"] is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Aucun document indexé. Veuillez d'abord charger des PDFs via /upload."
+        )
+    if not request.question.strip():
+        raise HTTPException(status_code=400, detail="La question ne peut pas être vide.")
+
+    # Créer un nouveau session_id si l'utilisateur n'en a pas encore
+    session_id = request.session_id.strip() or str(uuid.uuid4())
+
+    # Récupérer l'historique propre à cette session
+    history = session_histories[session_id]
+
+    try:
+        answer, sources, _ = answer_question(
+            request.question,
+            rag["retriever"],
+            rag["llm"],
+            rag["prompt"],
+            history,  # historique de cette session uniquement
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Erreur lors de la génération : {e}")
+
+    # Sauvegarder les 2 nouveaux messages dans l'historique de cette session
+    session_histories[session_id].append(
+        {"role": "user",      "content": request.question}
+    )
+    session_histories[session_id].append(
+        {"role": "assistant", "content": answer}
+    )
+
     return {
-        "documents":    rag["loaded_files"],
-        "total":        len(rag["loaded_files"]),
-        "total_chunks": rag["total_chunks"],
+        "answer":     answer,
+        "sources":    sources,
+        "question":   request.question,
+        "session_id": session_id,  # retourné au frontend
+    }
+
+
+# ── Endpoints Session ─────────────────────────────────────────────────────────
+
+@app.delete(
+    "/session/{session_id}",
+    tags=["Session"],
+    summary="Effacer l'historique d'une session",
+)
+def clear_session(session_id: str):
+    """
+    Efface l'historique de conversation d'une session.
+    Appelé quand l'utilisateur clique sur 'Effacer la conversation'.
+    """
+    if session_id in session_histories:
+        session_histories.pop(session_id)
+        return {"message": f"Session '{session_id}' effacée avec succès."}
+    return {"message": f"Session '{session_id}' introuvable ou déjà vide."}
+
+
+@app.get(
+    "/session/{session_id}",
+    tags=["Session"],
+    summary="Récupérer l'historique d'une session",
+)
+def get_session_history(session_id: str):
+    """
+    Récupère l'historique complet d'une session.
+    Utile pour debug ou pour restaurer une conversation.
+    """
+    history = session_histories.get(session_id, [])
+    return {
+        "session_id": session_id,
+        "messages":   history,
+        "total":      len(history),
+    }
+
+
+@app.get(
+    "/sessions",
+    tags=["Session"],
+    summary="Lister toutes les sessions actives",
+)
+def list_sessions():
+    """
+    Liste toutes les sessions actives avec leur nombre de messages.
+    Utile pour voir combien d'utilisateurs sont connectés.
+    """
+    return {
+        "active_sessions": [
+            {
+                "session_id": sid,
+                "messages":   len(msgs),
+            }
+            for sid, msgs in session_histories.items()
+        ],
+        "total": len(session_histories),
     }

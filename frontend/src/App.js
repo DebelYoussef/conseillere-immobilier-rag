@@ -2,7 +2,6 @@ import { useState, useRef, useEffect } from "react";
 
 const API = "http://127.0.0.1:8000";
 
-// ── Suggested questions shown on welcome screen ───────────────────────────────
 const SUGGESTIONS = [
   { icon: "🏡", text: "Quelles sont les étapes pour acheter un bien immobilier ?" },
   { icon: "📋", text: "Quels diagnostics sont obligatoires avant une vente ?" },
@@ -13,17 +12,24 @@ const SUGGESTIONS = [
 ];
 
 export default function App() {
-  const [messages,   setMessages]   = useState([]);
-  const [question,   setQuestion]   = useState("");
-  const [loading,    setLoading]    = useState(false);
-  const [status,     setStatus]     = useState({ ready: false, loaded_files: [], total_chunks: 0, model: "" });
-  const [uploading,  setUploading]  = useState(false);
-  const [sidebarOpen,setSidebarOpen]= useState(false);
-  const [history, setHistory] = useState([]); 
-  const bottomRef  = useRef(null);
-  const inputRef   = useRef(null);
+  const [messages,    setMessages]    = useState([]);
+  const [question,    setQuestion]    = useState("");
+  const [loading,     setLoading]     = useState(false);
+  const [status,      setStatus]      = useState({ ready: false, loaded_files: [], total_chunks: 0, model: "" });
+  const [uploading,   setUploading]   = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
 
-  // Fetch backend status on mount
+  // ── Session ID — généré une seule fois au chargement de l'app ─────────────
+  // Chaque utilisateur qui ouvre l'app a son propre ID unique
+  const [sessionId, setSessionId] = useState(
+    () => "session_" + Date.now() + "_" + Math.random().toString(36).slice(2)
+    //     exemple : "session_1716825600000_k3f9x2"
+  );
+
+  const bottomRef = useRef(null);
+  const inputRef  = useRef(null);
+
+  // Vérifier l'état du backend au chargement
   useEffect(() => {
     fetch(`${API}/status`)
       .then(r => r.ok ? r.json() : null)
@@ -31,7 +37,7 @@ export default function App() {
       .catch(() => {});
   }, []);
 
-  // Auto-scroll
+  // Auto-scroll vers le bas à chaque nouveau message
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, loading]);
@@ -51,14 +57,14 @@ export default function App() {
       setStatus(s => ({ ...s, ready: true, loaded_files: data.files }));
       addMessage("system", `✅ ${data.message} (${data.chunks} segments créés)`);
     } catch (err) {
-      addMessage("system", `❌ Erreur : ${err.message}`);
+      addMessage("system", `❌ Erreur upload : ${err.message}`);
     } finally {
       setUploading(false);
       e.target.value = "";
     }
   }
 
-  // ── Send question ───────────────────────────────────────────────────────────
+  // ── Envoyer une question ────────────────────────────────────────────────────
   async function handleSend(q) {
     const text = (q || question).trim();
     if (!text || loading) return;
@@ -66,32 +72,49 @@ export default function App() {
     addMessage("user", text);
     setQuestion("");
     setLoading(true);
+
     try {
-        const res = await fetch(`${API}/chat`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                question: text,
-                history: history,   // ← envoyer l'historique
-            }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail);
+      const res = await fetch(`${API}/chat`, {
+        method:  "POST",
+        headers: { "Content-Type": "application/json" },
+        body:    JSON.stringify({
+          question:   text,
+          session_id: sessionId, // envoyer l'ID de session à chaque requête
+        }),
+      });
 
-        addMessage("assistant", data.answer, data.sources);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail);
 
-        // Mettre à jour l'historique
-        setHistory(prev => [
-            ...prev,
-            { role: "user",      content: text },
-            { role: "assistant", content: data.answer },
-        ]);
+      addMessage("assistant", data.answer, data.sources);
+
+      // Si le backend a assigné un nouvel ID (première requête sans ID),
+      // on le sauvegarde pour les prochaines requêtes
+      if (data.session_id && data.session_id !== sessionId) {
+        setSessionId(data.session_id);
+      }
 
     } catch (err) {
-        addMessage("assistant", `❌ Erreur : ${err.message}`);
+      addMessage("assistant", `❌ Erreur : ${err.message}`);
     } finally {
-        setLoading(false);
+      setLoading(false);
+      setTimeout(() => inputRef.current?.focus(), 100);
     }
+  }
+
+  // ── Effacer la conversation ─────────────────────────────────────────────────
+  function clearChat() {
+    // 1. Dire au backend d'effacer l'historique de cette session
+    fetch(`${API}/session/${sessionId}`, { method: "DELETE" })
+      .catch(() => {}); // ignorer les erreurs réseau ici
+
+    // 2. Vider les messages affichés
+    setMessages([]);
+
+    // 3. Générer un nouveau session_id → nouvelle conversation propre
+    setSessionId(
+      "session_" + Date.now() + "_" + Math.random().toString(36).slice(2)
+    );
   }
 
   function addMessage(role, text, sources = []) {
@@ -100,11 +123,6 @@ export default function App() {
 
   function handleKey(e) {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(); }
-  }
-
-  function clearChat() {
-    setMessages([]);
-    setHistory([]);  
   }
 
   // ── Render ──────────────────────────────────────────────────────────────────
@@ -119,6 +137,7 @@ export default function App() {
           <button style={s.closeBtn} onClick={() => setSidebarOpen(false)}>✕</button>
         </div>
 
+        {/* Documents indexés */}
         <div style={s.sidebarSection}>
           <div style={s.sidebarLabel}>📂 Documents indexés</div>
           {status.loaded_files.length === 0
@@ -135,6 +154,7 @@ export default function App() {
           )}
         </div>
 
+        {/* Upload */}
         <div style={s.sidebarSection}>
           <div style={s.sidebarLabel}>📤 Ajouter des documents</div>
           <label style={s.uploadBtnSide}>
@@ -143,20 +163,35 @@ export default function App() {
           </label>
         </div>
 
+        {/* Infos système */}
         <div style={s.sidebarSection}>
           <div style={s.sidebarLabel}>⚙️ Système</div>
-          <div style={s.infoRow}><span>Modèle</span><span style={s.infoVal}>{status.model || "llama3"}</span></div>
-          <div style={s.infoRow}><span>Statut</span>
+          <div style={s.infoRow}>
+            <span>Modèle</span>
+            <span style={s.infoVal}>{status.model || "llama3"}</span>
+          </div>
+          <div style={s.infoRow}>
+            <span>Statut</span>
             <span style={{ color: status.ready ? "#34d399" : "#fbbf24", fontWeight: 600 }}>
               {status.ready ? "Prêt" : "En attente"}
             </span>
           </div>
+          {/* Afficher le session ID (premiers 20 caractères) */}
+          <div style={s.infoRow}>
+            <span>Session</span>
+            <span style={{ ...s.infoVal, fontSize: 10, color: "#6b7280" }}>
+              {sessionId.slice(0, 20)}...
+            </span>
+          </div>
         </div>
 
-        <button style={s.clearBtn} onClick={clearChat}>🗑 Effacer la conversation</button>
+        {/* Bouton effacer */}
+        <button style={s.clearBtn} onClick={clearChat}>
+          🗑 Effacer la conversation
+        </button>
       </aside>
 
-      {/* ══ MAIN PANEL ══ */}
+      {/* ══ PANEL PRINCIPAL ══ */}
       <div style={s.main}>
 
         {/* Header */}
@@ -172,10 +207,10 @@ export default function App() {
           <div style={s.statusDot(status.ready)} title={status.ready ? "Index prêt" : "Aucun document"} />
         </header>
 
-        {/* Chat area */}
+        {/* Zone de chat */}
         <div style={s.chat}>
 
-          {/* Welcome */}
+          {/* Écran de bienvenue */}
           {messages.length === 0 && (
             <div style={s.welcome}>
               <div style={s.welcomeEmoji}>🏠</div>
@@ -238,14 +273,14 @@ export default function App() {
             </div>
           ))}
 
-          {/* Typing */}
+          {/* Indicateur de frappe */}
           {loading && (
             <div style={s.msgRow("assistant")}>
               <div style={s.avatar("assistant")}>🏠</div>
               <div style={{ ...s.bubble("assistant"), padding: "14px 18px" }}>
                 <div style={s.bubbleLabel}>ImmoBot — Conseiller Immobilier</div>
                 <div style={s.typingDots}>
-                  {[0,1,2].map(i => <span key={i} style={s.dot(i)} />)}
+                  {[0, 1, 2].map(i => <span key={i} style={s.dot(i)} />)}
                 </div>
               </div>
             </div>
@@ -254,7 +289,7 @@ export default function App() {
           <div ref={bottomRef} />
         </div>
 
-        {/* Input bar */}
+        {/* Barre de saisie */}
         <div style={s.inputBar}>
           <textarea
             ref={inputRef}
@@ -293,28 +328,23 @@ export default function App() {
 }
 
 // ── Design tokens ─────────────────────────────────────────────────────────────
-const GREEN  = "#1B6840";
+const GREEN = "#1B6840";
+const LIGHT = "#D1FAE5";
 const GREEN2 = "#145232";
-const LIGHT  = "#D1FAE5";
-const BG     = "#f4f6f8";
-const WHITE  = "#ffffff";
+const WHITE = "#ffffff";
+const BG = "#f4f6f8";
 
 const s = {
   root: {
     display: "flex", height: "100vh", overflow: "hidden",
     fontFamily: "'Segoe UI', system-ui, sans-serif",
   },
-
-  // ── Sidebar ─────────────────────────────────────────────────────────────────
   sidebar: (open) => ({
-    width: open ? 280 : 0,
-    minWidth: open ? 280 : 0,
-    overflow: "hidden",
-    background: "#111827",
+    width: open ? 280 : 0, minWidth: open ? 280 : 0,
+    overflow: "hidden", background: "#111827",
     borderRight: "1px solid #1f2937",
     display: "flex", flexDirection: "column",
-    transition: "all 0.25s ease",
-    flexShrink: 0,
+    transition: "all 0.25s ease", flexShrink: 0,
   }),
   sidebarHeader: {
     display: "flex", alignItems: "center", gap: 10,
@@ -326,9 +356,7 @@ const s = {
     background: "none", border: "none", color: "#6b7280",
     cursor: "pointer", fontSize: 16, padding: 4,
   },
-  sidebarSection: {
-    padding: "16px", borderBottom: "1px solid #1f2937",
-  },
+  sidebarSection: { padding: "16px", borderBottom: "1px solid #1f2937" },
   sidebarLabel: {
     color: "#6b7280", fontSize: 11, fontWeight: 700,
     textTransform: "uppercase", letterSpacing: "0.8px", marginBottom: 10,
@@ -340,15 +368,14 @@ const s = {
   },
   fileName: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
   chunksBadge: {
-    marginTop: 10, background: "#1f2937",
-    color: "#34d399", padding: "4px 10px", borderRadius: 20,
-    fontSize: 11, display: "inline-block", fontWeight: 600,
+    marginTop: 10, background: "#1f2937", color: "#34d399",
+    padding: "4px 10px", borderRadius: 20, fontSize: 11,
+    display: "inline-block", fontWeight: 600,
   },
   uploadBtnSide: {
     display: "block", background: GREEN, color: WHITE,
     padding: "9px 0", borderRadius: 8, textAlign: "center",
-    cursor: "pointer", fontSize: 13, fontWeight: 600,
-    userSelect: "none",
+    cursor: "pointer", fontSize: 13, fontWeight: 600, userSelect: "none",
   },
   infoRow: {
     display: "flex", justifyContent: "space-between",
@@ -356,22 +383,20 @@ const s = {
   },
   infoVal: { color: "#e5e7eb", fontWeight: 500 },
   clearBtn: {
-    margin: "auto 16px 16px",
-    background: "none", border: "1px solid #374151",
-    color: "#6b7280", padding: "8px 0", borderRadius: 8,
-    cursor: "pointer", fontSize: 13, transition: "all 0.2s",
+    margin: "auto 16px 16px", background: "none",
+    border: "1px solid #374151", color: "#6b7280",
+    padding: "8px 0", borderRadius: 8, cursor: "pointer",
+    fontSize: 13, transition: "all 0.2s",
   },
-
-  // ── Main panel ──────────────────────────────────────────────────────────────
   main: {
     flex: 1, display: "flex", flexDirection: "column",
     background: BG, overflow: "hidden",
   },
   header: {
     background: WHITE, borderBottom: "1px solid #e5e7eb",
-    padding: "12px 20px",
-    display: "flex", alignItems: "center", justifyContent: "space-between",
-    flexShrink: 0, boxShadow: "0 1px 3px rgba(0,0,0,0.06)",
+    padding: "12px 20px", display: "flex", alignItems: "center",
+    justifyContent: "space-between", flexShrink: 0,
+    boxShadow: "0 1px 3px rgba(0,0,0,0.06)",
   },
   headerLeft: { display: "flex", alignItems: "center", gap: 12 },
   menuBtn: {
@@ -379,9 +404,8 @@ const s = {
     fontSize: 20, cursor: "pointer", color: "#374151", padding: "4px 6px",
   },
   headerLogo: {
-    width: 38, height: 38, background: GREEN,
-    borderRadius: 10, display: "flex",
-    alignItems: "center", justifyContent: "center", fontSize: 20,
+    width: 38, height: 38, background: GREEN, borderRadius: 10,
+    display: "flex", alignItems: "center", justifyContent: "center", fontSize: 20,
   },
   headerTitle: { fontWeight: 700, fontSize: 16, color: "#111827" },
   headerSub:   { fontSize: 11, color: "#6b7280", marginTop: 1 },
@@ -390,15 +414,10 @@ const s = {
     background: ready ? "#34d399" : "#fbbf24",
     boxShadow: ready ? "0 0 6px #34d39980" : "0 0 6px #fbbf2480",
   }),
-
-  // ── Chat ─────────────────────────────────────────────────────────────────────
   chat: {
-    flex: 1, overflowY: "auto",
-    padding: "28px 20px",
+    flex: 1, overflowY: "auto", padding: "28px 20px",
     display: "flex", flexDirection: "column", gap: 20,
   },
-
-  // Welcome
   welcome: {
     maxWidth: 640, margin: "20px auto 0", textAlign: "center", padding: "0 10px",
   },
@@ -410,22 +429,19 @@ const s = {
     borderRadius: 10, padding: "12px 16px",
     fontSize: 13, color: "#92400e", marginBottom: 16,
   },
-  suggestLabel: { fontSize: 12, color: "#9ca3af", fontWeight: 600, marginBottom: 12, textTransform: "uppercase", letterSpacing: "0.5px" },
-  suggestGrid: {
-    display: "grid", gridTemplateColumns: "1fr 1fr",
-    gap: 10, textAlign: "left",
+  suggestLabel: {
+    fontSize: 12, color: "#9ca3af", fontWeight: 600,
+    marginBottom: 12, textTransform: "uppercase", letterSpacing: "0.5px",
   },
+  suggestGrid: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, textAlign: "left" },
   suggestCard: {
-    background: WHITE, border: "1px solid #e5e7eb",
-    borderRadius: 10, padding: "12px 14px",
-    cursor: "pointer", display: "flex", gap: 10,
+    background: WHITE, border: "1px solid #e5e7eb", borderRadius: 10,
+    padding: "12px 14px", cursor: "pointer", display: "flex", gap: 10,
     alignItems: "flex-start", transition: "all 0.15s",
     boxShadow: "0 1px 3px rgba(0,0,0,0.05)",
   },
   suggestIcon: { fontSize: 18, flexShrink: 0 },
   suggestText: { fontSize: 12, color: "#374151", lineHeight: 1.4, textAlign: "left" },
-
-  // Messages
   msgRow: (role) => ({
     display: "flex", gap: 12, maxWidth: 780, width: "100%",
     alignSelf: role === "user" ? "flex-end" : "flex-start",
@@ -452,10 +468,7 @@ const s = {
     textTransform: "uppercase", letterSpacing: "0.8px", marginBottom: 6,
   },
   bubbleText: { fontSize: 14, lineHeight: 1.7, whiteSpace: "pre-wrap" },
-  sourcesBox: {
-    marginTop: 12, paddingTop: 10,
-    borderTop: "1px solid #e5e7eb",
-  },
+  sourcesBox: { marginTop: 12, paddingTop: 10, borderTop: "1px solid #e5e7eb" },
   sourcesTitle: { fontSize: 11, fontWeight: 700, color: "#6b7280", marginBottom: 6 },
   sourcesChips: { display: "flex", flexWrap: "wrap", gap: 6 },
   chip: {
@@ -463,16 +476,12 @@ const s = {
     padding: "3px 10px", borderRadius: 20, fontWeight: 600,
     border: "1px solid #a7f3d0",
   },
-
-  // Typing dots
   typingDots: { display: "flex", gap: 5, alignItems: "center", height: 22 },
   dot: (i) => ({
     width: 8, height: 8, borderRadius: "50%", background: GREEN,
     display: "inline-block",
     animation: `bounce 1.2s ease-in-out ${i * 0.2}s infinite`,
   }),
-
-  // Input bar
   inputBar: {
     display: "flex", gap: 10, padding: "14px 20px",
     background: WHITE, borderTop: "1px solid #e5e7eb",
@@ -481,15 +490,13 @@ const s = {
   textarea: {
     flex: 1, padding: "11px 15px", borderRadius: 10,
     border: "1px solid #d1d5db", fontSize: 14,
-    resize: "none", fontFamily: "inherit", lineHeight: 1.5,
-    background: "#f9fafb",
+    resize: "none", fontFamily: "inherit", lineHeight: 1.5, background: "#f9fafb",
   },
   sendBtn: (disabled) => ({
     background: disabled ? "#e5e7eb" : GREEN,
     color: disabled ? "#9ca3af" : WHITE,
-    border: "none", borderRadius: 10,
-    padding: "0 24px", cursor: disabled ? "not-allowed" : "pointer",
-    fontWeight: 700, fontSize: 14, transition: "all 0.2s",
-    flexShrink: 0,
+    border: "none", borderRadius: 10, padding: "0 24px",
+    cursor: disabled ? "not-allowed" : "pointer",
+    fontWeight: 700, fontSize: 14, transition: "all 0.2s", flexShrink: 0,
   }),
 };
